@@ -13,7 +13,7 @@ The three findings it understands:
 - **`Everyone:(DENY)(DC)`** only when it appears on the same directory as one of
   the two findings above
 
-It never touches normal workspace grants such as `X2\<user>:(F)`. A standalone
+It never touches normal workspace grants such as normal user Full Control (`(F)`) ACEs. A standalone
 `Everyone` deny is not a finding and is left alone.
 
 The plugin has a white workspace-mapped page in the DSH sidebar, plus a
@@ -95,8 +95,11 @@ record directory.
 ```
 
 Each record contains only ACL metadata, not file contents. A successful fix for
-the same workspace replaces that directory atomically. Deleting a record
-removes the directory and any empty `rollback` / `dsh-lowlabel-fix` parents.
+the same workspace stages the new record and swaps it in by renaming the old
+record directory out of the way first; if replacement fails (for example due to
+a locked file), the previous record and the current temporary backup are kept
+intact. Deleting a record removes the directory and any empty `rollback` /
+`dsh-lowlabel-fix` parents.
 
 A workspace with **no findings** produces no backup and no record at all.
 
@@ -188,7 +191,7 @@ DSH 在 Windows 上运行受限工作区时，会把目录的完整性级别降�
 - **非继承的显式 `S-1-4-*` 沙箱授权 ACE**
 - **`Everyone:(DENY)(DC)`**，仅在同一个目录已经命中 Low 或 S-1-4 时才处理
 
-正常的 `X2\<用户名>:(F)` 等授权不会被修改；单独出现的 `Everyone` 拒绝项不算命中，也不会被碰。
+正常的用户完全控制（`(F)`）等授权不会被修改；单独出现的 `Everyone` 拒绝项不算命中，也不会被碰。
 
 插件在 DSH 侧边栏提供一个白色的工作区映射页面，同时附带可脱离 DSH 单独运行的 PowerShell 引擎。
 
@@ -238,7 +241,7 @@ Host 半有更新，需要完全退出并重新打开 DSH，只刷新页面只�
 ```
 
 里面是 `manifest.json`、`root.acl`、`root.sddl`，只保存 ACL 元数据，不保存
-文件内容。同一工作区再次成功修复会整体替换该目录。
+文件内容。同一工作区再次成功修复并校验通过后，会先在暂存目录写完新记录，再先移开旧目录、移入新目录完成替换；若替换失败（如旧文件被占用），会保留原记录与本次临时备份以便回滚。
 
 **没有命中项的扫描/修复不会产生备份，也不会产生回滚记录。**
 

@@ -68,6 +68,18 @@ window.__ModuleLoader__.load({
       '  border-color: var(--dsw-alias-border-l1, var(--fic-border));',
       '  background: var(--dsw-alias-interactive-bg-hover, var(--fic-card));',
       '}',
+      '.dsh-fic-layout {',
+      '  margin-top: 16px;',
+      '  display: grid;',
+      '  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);',
+      '  gap: 16px;',
+      '  align-items: start;',
+      '}',
+      '@media (max-width: 760px) {',
+      '  .dsh-fic-layout {',
+      '    grid-template-columns: minmax(0, 1fr);',
+      '  }',
+      '}',
     ].join('\n');
 
     const COLORS = {
@@ -160,6 +172,32 @@ window.__ModuleLoader__.load({
       } catch (error) {
         return '';
       }
+    }
+
+    function dateTime(value) {
+      try {
+        return new Date(value).toLocaleString('zh-CN', { hour12: false });
+      } catch (error) {
+        return '';
+      }
+    }
+
+    function normPath(value) {
+      return String(value || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+    }
+
+    function shortPath(value, maxLen) {
+      const text = String(value || '');
+      const limit = maxLen || 60;
+      if (text.length <= limit) return text;
+      const last = text.lastIndexOf('\\');
+      const prev = last > 0 ? text.lastIndexOf('\\', last - 1) : -1;
+      const tail =
+        prev > 0 && text.length - prev <= limit - 12
+          ? text.slice(prev)
+          : text.slice(-Math.floor(limit * 0.55));
+      const headLen = Math.max(8, limit - tail.length - 1);
+      return text.slice(0, headLen) + '…' + tail;
     }
 
     function hitLabel(hit) {
@@ -260,11 +298,10 @@ window.__ModuleLoader__.load({
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
-                  direction: 'rtl',
-                  textAlign: 'left',
+                  direction: 'ltr',
                 },
               },
-              item.path,
+              shortPath(item.path, 48),
             ),
           ),
           result || hasRecord
@@ -275,6 +312,7 @@ window.__ModuleLoader__.load({
                   ? [
                       badge('Low ' + root.low, root.low > 0 ? COLORS.warning : COLORS.success),
                       badge('S-1-4 ' + root.sid, root.sid > 0 ? COLORS.danger : COLORS.success),
+                      root.errors && root.errors.length > 0 ? badge('错误 ' + root.errors.length, COLORS.warning) : null,
                     ]
                   : null,
                 hasRecord ? badge('可回滚', COLORS.brand) : null,
@@ -300,7 +338,48 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function ScrollBox({ maxHeight, children }) {
+      return h(
+        'div',
+        {
+          style: {
+            maxHeight,
+            overflow: 'auto',
+            border: '1px solid ' + COLORS.border,
+            borderRadius: 8,
+            background: COLORS.surface,
+          },
+        },
+        children,
+      );
+    }
+
+    function ErrorBox({ message, marginTop }) {
+      if (!message) return null;
+      return h(
+        'div',
+        {
+          style: {
+            marginTop: marginTop || 0,
+            padding: '8px 11px',
+            borderRadius: 8,
+            border: '1px solid ' + COLORS.danger,
+            color: COLORS.danger,
+            fontSize: 12,
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all',
+          },
+        },
+        message,
+      );
+    }
+
     function Detail({ item, result, fix, record, error, pendingFix, pendingDelete, busy, onFixConfirm, onFixCancel, onRollback, onDeleteAsk, onDeleteRecord, onDeleteCancel }) {
+      const [visibleLimit, setVisibleLimit] = useState(200);
+      useEffect(() => {
+        setVisibleLimit(200);
+      }, [item && item.workspaceId]);
+
       if (!item) {
         return h(
           'div',
@@ -309,9 +388,14 @@ window.__ModuleLoader__.load({
         );
       }
       const root = result && result.root;
-      const hits = (root && root.hits) || [];
+      const hits = (root && Array.isArray(root.hits) && root.hits) || [];
+      const rootErrors = (root && Array.isArray(root.errors) && root.errors) || [];
+      const shownHits = hits.slice(0, visibleLimit);
       const changes = fix && fix.backup && fix.backup.changes;
+      const failedItems = (changes && Array.isArray(changes.failed) && changes.failed) || [];
+      const hasDeniedFailure = failedItems.some((f) => /denied|拒绝访问|=5\b/i.test(String((f && f.message) || '')));
       const verify = fix && fix.verify;
+      const hasFixDetail = Boolean(changes || verify);
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -350,25 +434,17 @@ window.__ModuleLoader__.load({
             )
           : null,
 
-        error
-          ? h(
-              'div',
-              {
-                style: {
-                  padding: '8px 11px',
-                  borderRadius: 8,
-                  border: '1px solid ' + COLORS.danger,
-                  color: COLORS.danger,
-                  fontSize: 12,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                },
-              },
-              error,
-            )
-          : null,
+        h(ErrorBox, { message: error }),
 
         root ? h(Summary, { root }) : null,
+
+        root && root.inheritedSid > 0
+          ? h(
+              'div',
+              { style: { fontSize: 11, color: COLORS.muted, lineHeight: 1.5 } },
+              '检测到 ' + root.inheritedSid + ' 个目录存在继承自外部父目录的 S-1-4-* 授权；本工具仅移除非继承显式授权，不修改外部父目录。',
+            )
+          : null,
 
         hits.length > 0
           ? h(
@@ -376,17 +452,9 @@ window.__ModuleLoader__.load({
               null,
               h('div', { style: { fontSize: 12, fontWeight: 600, color: COLORS.text, marginBottom: 6 } }, '命中目录（' + hits.length + '）'),
               h(
-                'div',
-                {
-                  style: {
-                    maxHeight: 260,
-                    overflow: 'auto',
-                    border: '1px solid ' + COLORS.border,
-                    borderRadius: 8,
-                    background: COLORS.surface,
-                  },
-                },
-                hits.map((hit, index) =>
+                ScrollBox,
+                { maxHeight: 260 },
+                shownHits.map((hit, index) =>
                   h(
                     'div',
                     {
@@ -405,81 +473,93 @@ window.__ModuleLoader__.load({
                       'span',
                       {
                         title: hit.path,
-                        style: {
-                          color: COLORS.text,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          direction: 'rtl',
-                          textAlign: 'left',
-                          flex: 1,
-                        },
+                        style: { color: COLORS.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', direction: 'ltr', flex: 1 },
                       },
-                      hit.path,
+                      shortPath(hit.path, 72),
                     ),
                   ),
                 ),
               ),
+              hits.length > visibleLimit
+                ? h(
+                    'div',
+                    { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 6, fontSize: 11, color: COLORS.muted, flexWrap: 'wrap' } },
+                    h('span', null, '已显示前 ' + shownHits.length + ' / ' + hits.length + ' 项'),
+                    button('再加载 200 条', () => setVisibleLimit((n) => n + 200)),
+                    button('显示全部', () => setVisibleLimit(hits.length)),
+                  )
+                : null,
             )
           : root
-            ? h(
-                'div',
-                { style: { fontSize: 12, color: COLORS.success } },
-                '未发现 Low 标签或 S-1-4 授权残留。',
-              )
+            ? h('div', { style: { fontSize: 12, color: rootErrors.length > 0 ? COLORS.warning : COLORS.success } }, rootErrors.length > 0 ? '存在 ' + rootErrors.length + ' 个无法读取的目录，本次扫描未完整完成。' : '未发现 Low 标签或 S-1-4 授权残留。')
             : null,
 
-        fix || record
+        rootErrors.length > 0
           ? h(
               'div',
-              {
-                style: {
-                  padding: 11,
-                  borderRadius: 8,
-                  border: '1px solid ' + COLORS.border,
-                  background: COLORS.card,
-                  fontSize: 12,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                },
-              },
-              fix ? h('div', { style: { fontWeight: 600, color: COLORS.text } }, '修复结果') : null,
+              null,
+              h('div', { style: { fontSize: 12, fontWeight: 600, color: COLORS.warning, marginBottom: 6 } }, '无法读取的目录（' + rootErrors.length + '）'),
+              h(
+                ScrollBox,
+                { maxHeight: 160 },
+                rootErrors.map((entry, index) =>
+                  h(
+                    'div',
+                    { key: String(entry.path || '') + index, style: { padding: '6px 9px', borderTop: index === 0 ? 'none' : '1px solid ' + COLORS.border, fontSize: 11, wordBreak: 'break-all' } },
+                    h('div', { style: { color: COLORS.text } }, entry.path),
+                    h('div', { style: { color: COLORS.muted, marginTop: 2 } }, entry.message),
+                  ),
+                ),
+              ),
+            )
+          : null,
+
+        hasFixDetail || record
+          ? h(
+              'div',
+              { style: { padding: 11, borderRadius: 8, border: '1px solid ' + COLORS.border, background: COLORS.card, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6 } },
+              hasFixDetail ? h('div', { style: { fontWeight: 600, color: COLORS.text } }, '修复结果') : null,
               changes
                 ? h(
                     'div',
                     { style: { color: COLORS.muted } },
-                    '清除 S-1-4 / Everyone-DENY ACE：' + changes.removedAces + ' 条；恢复 Medium 标签：' + changes.labelsFixed + ' 个；失败：' + (changes.failed ? changes.failed.length : 0) + ' 项',
+                    '清除 S-1-4 / Everyone-DENY ACE：' + changes.removedAces + ' 条；恢复 Medium 标签：' + changes.labelsFixed + ' 个；失败：' + failedItems.length + ' 项',
+                  )
+                : null,
+              failedItems.length > 0
+                ? h(
+                    'div',
+                    { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                    hasDeniedFailure
+                      ? h('div', { style: { fontSize: 11, color: COLORS.warning, lineHeight: 1.5 } }, '部分目录或文件可能归属于管理员或系统账户，当前权限无法修改，需以管理员权限修复。')
+                      : null,
+                    h(
+                      ScrollBox,
+                      { maxHeight: 180 },
+                      failedItems.map((entry, index) =>
+                        h(
+                          'div',
+                          { key: String(entry.path || '') + index, style: { padding: '6px 9px', borderTop: index === 0 ? 'none' : '1px solid ' + COLORS.border, fontSize: 11, wordBreak: 'break-all' } },
+                          h('div', { style: { color: COLORS.danger } }, '[' + (entry.stage || 'error') + '] ' + (entry.path || '')),
+                          h('div', { style: { color: COLORS.muted, marginTop: 2 } }, entry.message),
+                        ),
+                      ),
+                    ),
                   )
                 : null,
               verify
                 ? h(
                     'div',
-                    { style: { color: verify.low === 0 && verify.sid === 0 ? COLORS.success : COLORS.danger } },
-                    '复扫校验：Low=' + verify.low + '，S-1-4=' + verify.sid + (verify.low === 0 && verify.sid === 0 ? '，通过' : '，未通过'),
+                    { style: { color: verify.low === 0 && verify.sid === 0 && failedItems.length === 0 && !(verify.errors > 0) && rootErrors.length === 0 && fix.ok !== false ? COLORS.success : COLORS.danger } },
+                    '复扫校验：Low=' + verify.low + '，S-1-4=' + verify.sid + (Math.max(Number(verify.errors || 0), rootErrors.length) > 0 ? '，无法读取=' + Math.max(Number(verify.errors || 0), rootErrors.length) : '') + (verify.low === 0 && verify.sid === 0 && failedItems.length === 0 && !(verify.errors > 0) && rootErrors.length === 0 && fix.ok !== false ? '，通过' : '，未通过'),
                   )
                 : null,
               record
                 ? h(
                     'div',
-                    {
-                      style: {
-                        marginTop: 2,
-                        padding: 10,
-                        borderRadius: 8,
-                        border: '1px solid ' + COLORS.border,
-                        background: COLORS.surface,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                      },
-                    },
+                    { style: { marginTop: 2, padding: 10, borderRadius: 8, border: '1px solid ' + COLORS.border, background: COLORS.surface, display: 'flex', flexDirection: 'column', gap: 6 } },
                     h('div', { style: { fontWeight: 600, color: COLORS.text } }, '上次可回滚状态'),
-                    h(
-                      'div',
-                      { style: { color: COLORS.muted, fontSize: 11 } },
-                      '记录时间：' + time(record.createdAt) + '　位置：' + record.dir,
-                    ),
+                    h('div', { style: { color: COLORS.muted, fontSize: 11, wordBreak: 'break-all' } }, '记录时间：' + dateTime(record.createdAt) + '　位置：' + record.dir),
                     pendingDelete
                       ? h(
                           'div',
@@ -558,19 +638,23 @@ window.__ModuleLoader__.load({
       });
       const [results, setResults] = useState({});
       const [status, setStatus] = useState({ kind: 'idle', text: '', started: null });
-      const [error, setError] = useState(null);
+      const [errorsByPath, setErrorsByPath] = useState({});
+      const [globalError, setGlobalError] = useState(null);
       const [busy, setBusy] = useState(null);
       const [pendingFix, setPendingFix] = useState(null);
       const [pendingDelete, setPendingDelete] = useState(null);
-      const [fix, setFix] = useState(null);
       const [records, setRecords] = useState([]);
       const [now, setNow] = useState(Date.now());
 
       const selected = items.find((item) => item.workspaceId === selectedId) || null;
-      const result = selected ? results[selected.path.toLowerCase()] : null;
+      const selectedKey = selected ? normPath(selected.path) : '';
+      const result = selected ? results[selectedKey] : null;
+      const selectedError = selected ? (errorsByPath[selectedKey] || null) : null;
       const selectedRecord = selected
-        ? records.find((record) => String(record.root).toLowerCase() === String(selected.path).toLowerCase()) || null
+        ? records.find((record) => normPath(record.root) === selectedKey) || null
         : null;
+      const pendingFixForSelected = Boolean(selected && pendingFix && normPath(pendingFix) === selectedKey);
+      const pendingDeleteForSelected = Boolean(selected && pendingDelete && normPath(pendingDelete) === selectedKey);
 
       useEffect(() => {
         if (items.length === 0) {
@@ -583,16 +667,21 @@ window.__ModuleLoader__.load({
       }, [items, selectedId]);
 
       useEffect(() => {
-        const livePaths = new Set(items.map((item) => String(item.path || '').toLowerCase()));
-        setResults((previous) => {
+        setPendingFix((prev) => (prev && normPath(prev) === selectedKey ? prev : null));
+        setPendingDelete((prev) => (prev && normPath(prev) === selectedKey ? prev : null));
+      }, [selectedKey]);
+
+      useEffect(() => {
+        const livePaths = new Set(items.map((item) => normPath(item.path)));
+        const prune = (previous) => {
           const keys = Object.keys(previous);
           if (keys.every((key) => livePaths.has(key))) return previous;
           const next = {};
-          for (const key of keys) {
-            if (livePaths.has(key)) next[key] = previous[key];
-          }
+          for (const key of keys) if (livePaths.has(key)) next[key] = previous[key];
           return next;
-        });
+        };
+        setResults(prune);
+        setErrorsByPath(prune);
       }, [items]);
 
       useEffect(() => {
@@ -615,8 +704,19 @@ window.__ModuleLoader__.load({
           const next = Object.assign({}, previous);
           for (const root of roots || []) {
             if (!root || !root.path) continue;
-            next[root.path.toLowerCase()] = { action, root, at: Date.now(), extra };
+            next[normPath(root.path)] = { action, root, at: Date.now(), extra };
           }
+          return next;
+        });
+      }, []);
+
+      const setPathError = useCallback((rootPath, message) => {
+        const key = normPath(rootPath);
+        if (!key) return;
+        setErrorsByPath((previous) => {
+          const next = Object.assign({}, previous);
+          if (message) next[key] = message;
+          else delete next[key];
           return next;
         });
       }, []);
@@ -644,9 +744,12 @@ window.__ModuleLoader__.load({
         async (action, paths) => {
           if (busy) return null;
           if (!paths || paths.length === 0) return null;
+          const singlePath = paths.length === 1 ? paths[0] : null;
           setBusy({ action, paths });
-          setError(null);
+          if (singlePath) setPathError(singlePath, null);
+          else setGlobalError(null);
           setPendingFix(null);
+          setPendingDelete(null);
           const started = Date.now();
           setStatus({ kind: 'busy', text: action === 'scan' ? '正在扫描' : action === 'verify' ? '正在校验' : '正在修复', started });
           try {
@@ -663,35 +766,48 @@ window.__ModuleLoader__.load({
             if (!value) {
               throw new Error(payload.error || payload.stderr || '没有返回结果');
             }
-            if (action === 'fix') {
-              const roots = (value.verify && value.verify.roots) || value.roots || [];
-              merge(roots, 'fix', value);
-              setFix(value);
-              await loadRecords();
+            const outRoots = (action === 'fix' && value.verify && value.verify.roots) ? value.verify.roots : (value.roots || []);
+            const mergedRoots = action === 'fix' && value.verify && value.verify.roots
+              ? outRoots.map((r) => {
+                  const init = (value.roots || []).find((x) => x && r && normPath(x.path) === normPath(r.path));
+                  if (!init || !Array.isArray(init.errors) || init.errors.length === 0) return r;
+                  const merged = [...(r.errors || []), ...init.errors].filter((e, i, a) => a.findIndex((o) => (o && o.path) === (e && e.path) && (o && o.message) === (e && e.message)) === i);
+                  return Object.assign({}, r, { errors: merged });
+                })
+              : outRoots;
+            merge(mergedRoots, action, action === 'fix' ? value : undefined);
+            if (action === 'fix') await loadRecords();
+            const errCount = Math.max(Number((value.totals && value.totals.errors) || 0), Number((value.verify && value.verify.errors) || 0), mergedRoots.reduce((n, r) => n + ((r && Array.isArray(r.errors) && r.errors.length) || 0), 0));
+            if (value.ok === false || errCount > 0) {
+              const warnText = action === 'scan' ? '扫描未完整完成，存在无法读取的目录' : action === 'verify' ? (errCount > 0 ? '校验未完整完成，存在无法读取的目录' : '校验未通过，仍有残留项') : '修复未完全通过校验，请查看详情';
+              setStatus({ kind: 'error', text: warnText, started: null });
             } else {
-              merge(value.roots || [], action);
+              const rootCount = Array.isArray(value.roots) ? value.roots.length : 0;
+              const dirCount = value.totals && Number.isFinite(value.totals.dirs) ? value.totals.dirs : null;
+              const suffix = rootCount > 0 ? ` · ${rootCount} 个根目录${dirCount === null ? '' : ` / ${dirCount} 个目录`}` : '';
+              setStatus({ kind: 'done', text: `完成${suffix}`, started: null });
             }
-            const rootCount = Array.isArray(value.roots) ? value.roots.length : 0;
-            const dirCount = value.totals && Number.isFinite(value.totals.dirs) ? value.totals.dirs : null;
-            const suffix = rootCount > 0 ? ` · ${rootCount} 个根目录${dirCount === null ? '' : ` / ${dirCount} 个目录`}` : '';
-            setStatus({ kind: 'done', text: `完成${suffix}`, started: null });
             return value;
           } catch (caught) {
-            setError(caught && caught.message ? caught.message : String(caught));
+            const msg = caught && caught.message ? caught.message : String(caught);
+            if (singlePath) setPathError(singlePath, msg);
+            else setGlobalError(msg);
             setStatus({ kind: 'error', text: '失败', started: null });
             return null;
           } finally {
             setBusy(null);
           }
         },
-        [busy, merge, loadRecords],
+        [busy, merge, loadRecords, setPathError],
       );
 
       const rollback = useCallback(
         async (rootPath) => {
           if (busy || !rootPath) return;
           setBusy({ action: 'rollback', paths: [rootPath] });
-          setError(null);
+          setPathError(rootPath, null);
+          setPendingFix(null);
+          setPendingDelete(null);
           setStatus({ kind: 'busy', text: '正在回滚', started: Date.now() });
           try {
             const response = await fetch(API, {
@@ -702,23 +818,29 @@ window.__ModuleLoader__.load({
             const payload = await response.json();
             if (!response.ok || !payload.ok) throw new Error(payload.error || payload.stderr || '回滚失败');
             await loadRecords();
+            const key = normPath(rootPath);
+            setResults((previous) => {
+              if (!(key in previous)) return previous;
+              const next = Object.assign({}, previous);
+              delete next[key];
+              return next;
+            });
             setStatus({ kind: 'done', text: '已回滚，请重新扫描确认', started: null });
-            setFix(null);
           } catch (caught) {
-            setError(caught && caught.message ? caught.message : String(caught));
+            setPathError(rootPath, caught && caught.message ? caught.message : String(caught));
             setStatus({ kind: 'error', text: '回滚失败', started: null });
           } finally {
             setBusy(null);
           }
         },
-        [busy, loadRecords],
+        [busy, loadRecords, setPathError],
       );
 
       const removeRecord = useCallback(
         async (rootPath) => {
           if (busy || !rootPath) return;
           setBusy({ action: 'delete-record', paths: [rootPath] });
-          setError(null);
+          setPathError(rootPath, null);
           setStatus({ kind: 'busy', text: '正在删除回滚记录', started: Date.now() });
           try {
             const response = await fetch(API, {
@@ -734,13 +856,13 @@ window.__ModuleLoader__.load({
             setPendingDelete(null);
             setStatus({ kind: 'done', text: '回滚记录已永久删除', started: null });
           } catch (caught) {
-            setError(caught && caught.message ? caught.message : String(caught));
+            setPathError(rootPath, caught && caught.message ? caught.message : String(caught));
             setStatus({ kind: 'error', text: '删除回滚记录失败', started: null });
           } finally {
             setBusy(null);
           }
         },
-        [busy, loadRecords],
+        [busy, loadRecords, setPathError],
       );
 
       const elapsed = status.started ? Math.max(0, Math.floor((now - status.started) / 1000)) : 0;
@@ -770,7 +892,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { marginTop: 4, fontSize: 12, color: COLORS.muted, lineHeight: 1.6 } },
-              '只处理 Low 完整性标签、S-1-4-* 沙箱授权与 Everyone 的 DENY(DC)；正常授权（包括 X2 用户 (F)）不会改动。修复前自动备份。',
+              '只处理 Low 完整性标签、S-1-4-* 沙箱授权与 Everyone 的 DENY(DC)；正常授权（包括用户正常的完全控制权限）不会改动。修复前自动备份。',
             ),
           ),
           button('扫描全部工作区', () => call('scan', allPaths), {
@@ -799,17 +921,11 @@ window.__ModuleLoader__.load({
             )
           : null,
 
+        h(ErrorBox, { message: globalError, marginTop: 10 }),
+
         h(
           'div',
-          {
-            style: {
-              marginTop: 16,
-              display: 'grid',
-              gridTemplateColumns: 'minmax(260px, 340px) minmax(0, 1fr)',
-              gap: 16,
-              alignItems: 'start',
-            },
-          },
+          { className: 'dsh-fic-layout' },
           h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -833,10 +949,8 @@ window.__ModuleLoader__.load({
                     key: item.workspaceId,
                     item,
                     selected: item.workspaceId === selectedId,
-                    result: results[item.path.toLowerCase()],
-                    hasRecord: records.some(
-                      (record) => String(record.root).toLowerCase() === String(item.path).toLowerCase(),
-                    ),
+                    result: results[normPath(item.path)],
+                    hasRecord: records.some((record) => normPath(record.root) === normPath(item.path)),
                     busy,
                     onSelect: () => setSelectedId(item.workspaceId),
                     onScan: () => {
@@ -845,7 +959,8 @@ window.__ModuleLoader__.load({
                     },
                     onFix: () => {
                       setSelectedId(item.workspaceId);
-                      setPendingFix([item.path]);
+                      setPendingFix(item.path);
+                      setPendingDelete(null);
                     },
                     onVerify: () => {
                       setSelectedId(item.workspaceId);
@@ -870,19 +985,23 @@ window.__ModuleLoader__.load({
               result,
               fix: result && result.action === 'fix' ? result.extra : null,
               record: selectedRecord,
-              error,
-              pendingFix,
-              pendingDelete,
+              error: selectedError,
+              pendingFix: pendingFixForSelected,
+              pendingDelete: pendingDeleteForSelected,
               busy,
               onFixConfirm: () => {
-                const paths = pendingFix || [];
+                if (!selected || !pendingFix || normPath(pendingFix) !== selectedKey) return;
+                const target = pendingFix;
                 setPendingFix(null);
-                call('fix', paths);
+                call('fix', [target]);
               },
               onFixCancel: () => setPendingFix(null),
               onRollback: () => rollback(selected.path),
               onDeleteAsk: () => setPendingDelete(selected.path),
-              onDeleteRecord: () => removeRecord(pendingDelete || selected.path),
+              onDeleteRecord: () => {
+                if (!selected || !pendingDelete || normPath(pendingDelete) !== selectedKey) return;
+                removeRecord(pendingDelete);
+              },
               onDeleteCancel: () => setPendingDelete(null),
             }),
           ),

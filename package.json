@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-file-integrity-check",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Scan and fix Low integrity labels, non-inherited S-1-4 sandbox ACEs, and related Everyone deny ACEs in DSH workspaces on Windows, with verification and one rollback record per workspace.",
   "type": "module",
   "license": "MIT",

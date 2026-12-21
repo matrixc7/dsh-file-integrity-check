@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here.
 
+## 1.3.0 — 2026-12-21
+
+### Added
+
+- Per-workspace failure detail lists (`changes.failed` with elevation guidance on access denied) and unreadable directory error lists (`root.errors`) in `client.js`.
+- Pagination (`200` items per page with incremental load and expand-all) for long hit lists, responsive single-column layout (`<= 760px`), and full date/time formatting for rollback records.
+- Non-`win32` fast-fail (`400`), non-object JSON validation (`400`), PowerShell subprocess timeouts (`30s` light / `300s` default), and single-host write mutex (`409`) in `index.js`.
+- Root direct-file `Low` integrity cleanup during `fix` (one top-level layer without changing default directory-only scans).
+- Isolated zero-dependency automated tests (`tests/index.test.mjs`, `tests/client.test.mjs`, and Windows PowerShell 5.1/7 `%TEMP%` sandbox suite `tests/DshWorkspaceAcl.Tests.ps1`).
+
+### Changed
+
+- Adapted `client.js` styling to DSH light/dark theme variables (`--dsw-alias-*`) and replaced `direction: rtl` path truncation with LTR middle ellipsis.
+- Removed hardcoded machine name references from `client.js` and `README.md`.
+- Updated rollback record replacement to stage and rename the previous record directory via `Directory.Move` before swapping in the new record, keeping the prior record and temporary backup intact on replacement failure.
+
+### Fixed
+
+- Isolated `pendingFix`, `pendingDelete`, and error states per normalized workspace path in `client.js`, removed dead `fix` state, cleared stale fix summaries after rollback, and prevented empty fix cards on no-op fixes.
+- Unified explicit non-inherited `S-1-4-*` Allow ACE and strict pure `Everyone:(DENY)(DC)` predicates across scan, fix, and verify while reporting inherited `S-1-4-*` counts separately without blocking verification.
+- Fixed `AclEngine.Inspect` fallback so succeeding split DACL/label queries no longer drop hits with stale combined-query errors.
+- Fixed `Set-Label` temporary grant fallback to use `:(F)` on files, skip temporary grants when ACL reading fails or an explicit current-user ACE already exists, and report revoke failures.
+- Fixed `Backup-Root` to omit `/T` so ACL backups do not traverse skipped junctions, failed closed when both `.acl` and `sddl` backups fail, and fixed `Invoke-Rollback` `icacls /restore` to pass the parent directory and fail closed when backup payloads are missing.
+- Propagated unreadable directory `errors` into `ok` status across `scan`, `verify`, `fix`, text output, and the UI, and deferred rollback record publication until after verification so failed zero-change retries preserve prior records.
+- Hardened PowerShell 5.1 `icacls` error/codepage handling, unique temporary backup directory names, and custom `-BackupDir` cleanup safety.
+
 ## 1.2.0 — 2026-10-31
 
 ### Added

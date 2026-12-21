@@ -144,9 +144,17 @@ public static class AclEngine
         return 0;
     }
 
-    static void ReadDaclFlags(IntPtr dacl, out bool sandboxSid, out bool everyoneDeny)
+    static bool IsPureEveryoneDeleteChildDeny(IntPtr ace, ACE_HEADER h)
+    {
+        if ((h.AceFlags & INHERITED_ACE) != 0 || h.AceType != 1) return false;
+        IntPtr sid = new IntPtr(ace.ToInt64() + 8);
+        return IsEveryone(sid) && ((uint)Marshal.ReadInt32(ace, 4) == FILE_DELETE_CHILD);
+    }
+
+    static void ReadDaclFlags(IntPtr dacl, out bool sandboxSid, out bool inheritedSandboxSid, out bool everyoneDeny)
     {
         sandboxSid = false;
+        inheritedSandboxSid = false;
         everyoneDeny = false;
         if (dacl == IntPtr.Zero) return;
         ACL_SIZE_INFORMATION si;
@@ -158,20 +166,22 @@ public static class AclEngine
             if (!GetAce(dacl, i, out ace)) continue;
             ACE_HEADER h = (ACE_HEADER)Marshal.PtrToStructure(ace, typeof(ACE_HEADER));
             if (h.AceType != 0 && h.AceType != 1) continue;
+            bool inherited = (h.AceFlags & INHERITED_ACE) != 0;
             IntPtr sid = new IntPtr(ace.ToInt64() + 8);
-            if (IsAuthority(sid, 4)) sandboxSid = true;
-            if (h.AceType == 1 && IsEveryone(sid))
+            if (h.AceType == 0 && IsAuthority(sid, 4))
             {
-                uint mask = (uint)Marshal.ReadInt32(ace, 4);
-                if ((mask & FILE_DELETE_CHILD) != 0) everyoneDeny = true;
+                if (inherited) inheritedSandboxSid = true;
+                else sandboxSid = true;
             }
+            if (IsPureEveryoneDeleteChildDeny(ace, h)) everyoneDeny = true;
         }
     }
 
-    public static uint Inspect(string path, out uint level, out bool sandboxSid, out bool everyoneDeny, out string error)
+    public static uint Inspect(string path, out uint level, out bool sandboxSid, out bool inheritedSandboxSid, out bool everyoneDeny, out string error)
     {
         level = 0;
         sandboxSid = false;
+        inheritedSandboxSid = false;
         everyoneDeny = false;
         error = null;
         IntPtr owner, group, dacl, sacl, sd;
@@ -182,25 +192,25 @@ public static class AclEngine
             try
             {
                 level = ReadLabelFromSacl(sacl);
-                ReadDaclFlags(dacl, out sandboxSid, out everyoneDeny);
+                ReadDaclFlags(dacl, out sandboxSid, out inheritedSandboxSid, out everyoneDeny);
                 return 0;
             }
             finally { if (sd != IntPtr.Zero) LocalFree(sd); }
         }
 
         // Fallback: some systems refuse a combined LABEL+DACL query. Ask separately.
-        error = "combined=" + rc;
+        string errParts = null;
         IntPtr o2, g2, d2, s2, sd2;
         uint rc2 = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
             out o2, out g2, out d2, out s2, out sd2);
         if (rc2 == 0)
         {
-            try { ReadDaclFlags(d2, out sandboxSid, out everyoneDeny); }
+            try { ReadDaclFlags(d2, out sandboxSid, out inheritedSandboxSid, out everyoneDeny); }
             finally { if (sd2 != IntPtr.Zero) LocalFree(sd2); }
         }
         else
         {
-            error += "; dacl=" + rc2;
+            errParts = "dacl=" + rc2;
         }
 
         IntPtr o3, g3, d3, s3, sd3;
@@ -213,8 +223,9 @@ public static class AclEngine
         }
         else
         {
-            error += "; label=" + rc3;
+            errParts = (errParts == null ? "" : errParts + "; ") + "label=" + rc3;
         }
+        if (errParts != null) error = "combined=" + rc + "; " + errParts;
         return 0;
     }
 
@@ -223,12 +234,8 @@ public static class AclEngine
         if ((h.AceFlags & INHERITED_ACE) != 0) return false;
         if (h.AceType != 0 && h.AceType != 1) return false;
         IntPtr sid = new IntPtr(ace.ToInt64() + 8);
-        if (IsAuthority(sid, 4)) return true;
-        if (removeEveryone && h.AceType == 1 && IsEveryone(sid))
-        {
-            uint mask = (uint)Marshal.ReadInt32(ace, 4);
-            if ((mask & FILE_DELETE_CHILD) != 0) return true;
-        }
+        if (h.AceType == 0 && IsAuthority(sid, 4)) return true;
+        if (removeEveryone && IsPureEveryoneDeleteChildDeny(ace, h)) return true;
         return false;
     }
 
@@ -403,17 +410,25 @@ function ConvertFrom-LongPath([string]$p) {
     return $p
 }
 
+function Normalize-IcaclsPath([string]$p) {
+    $native = ConvertFrom-LongPath $p
+    if ($native -match '^[A-Za-z]:\\+$') { return $native.Substring(0, 3) }
+    return $native.TrimEnd('\')
+}
+
 function Get-Inspect([string]$p) {
     $level = [uint32]0
     $sid = $false
+    $inheritedSid = $false
     $deny = $false
     $err = $null
-    [void][AclEngine]::Inspect((ConvertTo-LongPath $p), [ref]$level, [ref]$sid, [ref]$deny, [ref]$err)
+    [void][AclEngine]::Inspect((ConvertTo-LongPath $p), [ref]$level, [ref]$sid, [ref]$inheritedSid, [ref]$deny, [ref]$err)
     [pscustomobject]@{
         Path = (ConvertFrom-LongPath $p)
         Level = [int]$level
         Low = ($level -eq 0x1000)
         SandboxSid = [bool]$sid
+        InheritedSandboxSid = [bool]$inheritedSid
         EveryoneDenyDeleteChild = [bool]$deny
         Error = $err
     }
@@ -461,6 +476,7 @@ function Scan-Root([string]$root, [bool]$deep) {
     $errors = New-Object System.Collections.ArrayList
     $skipped = 0
     $dirs = 0
+    $inheritedSid = 0
 
     if (Test-Reparse $root) {
         $sw.Stop()
@@ -469,6 +485,7 @@ function Scan-Root([string]$root, [bool]$deep) {
             dirs = 0
             low = 0
             sid = 0
+            inheritedSid = 0
             skipped = 1
             elapsedMs = 1
             hits = @()
@@ -479,6 +496,7 @@ function Scan-Root([string]$root, [bool]$deep) {
 
     $rootInfo = Get-Inspect $root
     if ($rootInfo.Error) { [void]$errors.Add(@{ path = $root; message = $rootInfo.Error }) }
+    if ($rootInfo.InheritedSandboxSid) { $inheritedSid++ }
     [void](Add-Hit $hits $rootInfo)
 
     if ($deep) {
@@ -496,9 +514,9 @@ function Scan-Root([string]$root, [bool]$deep) {
                     $info = Get-Inspect $child
                     if ($info.Error) {
                         [void]$errors.Add(@{ path = $info.Path; message = $info.Error })
-                    } else {
-                        [void](Add-Hit $hits $info)
                     }
+                    if ($info.InheritedSandboxSid) { $inheritedSid++ }
+                    [void](Add-Hit $hits $info)
                     $stack.Push($child)
                     if (($dirs % $script:ProgressEvery) -eq 0) {
                         $msg = "已检查 $dirs 个目录，Low=$((@($hits | Where-Object { $_.low })).Count)，S-1-4=$((@($hits | Where-Object { $_.sandboxSid })).Count)"
@@ -523,6 +541,7 @@ function Scan-Root([string]$root, [bool]$deep) {
         dirs = ($dirs + 1)
         low = [int]$lowCount
         sid = [int]$sidCount
+        inheritedSid = [int]$inheritedSid
         skipped = [int]$skipped
         elapsedMs = [int]$sw.Elapsed.TotalMilliseconds
         hits = @($hits)
@@ -577,7 +596,8 @@ function Invoke-Scan([string[]]$targetRoots, [bool]$deep) {
 function New-BackupDir([string]$Base) {
     if (-not $Base) { $Base = Join-Path $env:LOCALAPPDATA 'dsh-lowlabel-fix' }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $dir = Join-Path $Base ("backup-" + $stamp)
+    $suffix = [guid]::NewGuid().ToString('N').Substring(0, 6)
+    $dir = Join-Path $Base ("backup-" + $stamp + "-" + $suffix)
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     return $dir
 }
@@ -629,12 +649,13 @@ function Backup-Root([string]$root, [string]$backupDir, [int]$index, $scanResult
         label = 'M'
         hits = (New-Object System.Collections.ArrayList)
         errors = (New-Object System.Collections.ArrayList)
+        initErrorCount = @($scanResult.errors).Count
     }
     $safe = 'root-' + $index
     $aclPath = Join-Path $backupDir ($safe + '.acl')
-    $native = ConvertFrom-LongPath $root
+    $native = Normalize-IcaclsPath $root
     try {
-        $saveRes = Invoke-Icacls @($native, '/save', $aclPath, '/T', '/C', '/Q')
+        $saveRes = Invoke-Icacls @($native, '/save', $aclPath, '/C', '/Q')
         if (Test-Path -LiteralPath $aclPath) { $record.aclFile = $aclPath }
         if ($saveRes.exitCode -ne 0 -and $saveRes.output) {
             [void]$record.errors.Add($saveRes.output)
@@ -662,48 +683,58 @@ function Backup-Root([string]$root, [string]$backupDir, [int]$index, $scanResult
 }
 
 function Set-Label([string]$dir, [string]$flags) {
-    $native = ConvertFrom-LongPath $dir
+    $native = Normalize-IcaclsPath $dir
     $r1 = Invoke-Icacls @($native, '/setintegritylevel', $flags, '/Q')
     if ($r1.exitCode -eq 0 -and $r1.output -notmatch 'denied|拒绝访问' -and (Test-LabelSatisfied $dir $flags)) {
         return [pscustomobject]@{ ok = $true; message = $r1.output; temporaryGrant = $false }
     }
 
-    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $user = $identity.Name
+    $userSid = if ($identity.User) { $identity.User.Value } else { '' }
     $hadUserAce = $false
     $aclReadOk = $false
     try {
         $acl = Get-Acl -LiteralPath $native
         $aclReadOk = $true
         foreach ($ace in $acl.Access) {
-            if (-not $ace.IsInherited -and $ace.IdentityReference.Value -eq $user) { $hadUserAce = $true; break }
+            if ($ace.IsInherited) { continue }
+            $same = ($ace.IdentityReference.Value -eq $user)
+            if (-not $same -and $userSid) {
+                try { $same = ($ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -eq $userSid) } catch { }
+            }
+            if ($same) { $hadUserAce = $true; break }
         }
     } catch { }
 
-    $grant = Invoke-Icacls @($native, '/grant', ($user + ':(OI)(CI)(F)'), '/Q')
+    if ((-not $aclReadOk) -or $hadUserAce) {
+        $reason = if (-not $aclReadOk) { '无法读取原 ACL，已跳过临时授权' } else { '存在当前用户显式授权，已跳过临时授权以保留原权限' }
+        return [pscustomobject]@{ ok = $false; message = ($r1.output + ' / ' + $reason).Trim(); temporaryGrant = $false }
+    }
+
+    $isFile = [System.IO.File]::Exists($native)
+    $grantSpec = if ($isFile) { $user + ':(F)' } else { $user + ':(OI)(CI)(F)' }
+    $grant = Invoke-Icacls @($native, '/grant', $grantSpec, '/Q')
     if ($grant.exitCode -ne 0 -or $grant.output -match 'denied|拒绝访问') {
-        return [pscustomobject]@{
-            ok = $false
-            message = ($r1.output + ' / grant: ' + $grant.output).Trim()
-            temporaryGrant = $false
-        }
+        return [pscustomobject]@{ ok = $false; message = ($r1.output + ' / grant: ' + $grant.output).Trim(); temporaryGrant = $false }
     }
 
     $r2 = $null
     $ok = $false
+    $revokeErr = $null
     try {
         $r2 = Invoke-Icacls @($native, '/setintegritylevel', $flags, '/Q')
         $ok = ($r2.exitCode -eq 0 -and $r2.output -notmatch 'denied|拒绝访问' -and (Test-LabelSatisfied $dir $flags))
     } finally {
-        if ($aclReadOk -and (-not $hadUserAce)) {
-            [void](Invoke-Icacls @($native, '/remove:g', $user, '/Q'))
+        $rev = Invoke-Icacls @($native, '/remove:g', $user, '/Q')
+        if ($rev.exitCode -ne 0 -or $rev.output -match 'denied|拒绝访问') {
+            $revokeErr = 'revoke: ' + $rev.output
+            $ok = $false
         }
     }
     $msg2 = if ($r2) { $r2.output } else { '' }
-    return [pscustomobject]@{
-        ok = $ok
-        message = if ($ok) { $msg2 } else { ($r1.output + ' / ' + $msg2).Trim() }
-        temporaryGrant = ($aclReadOk -and (-not $hadUserAce))
-    }
+    $detail = if ($revokeErr) { ($msg2 + ' / ' + $revokeErr).Trim() } elseif ($ok) { $msg2 } else { ($r1.output + ' / ' + $msg2).Trim() }
+    return [pscustomobject]@{ ok = $ok; message = $detail; temporaryGrant = $true }
 }
 
 function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
@@ -724,17 +755,25 @@ function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
         $index++
         Write-Stage ("备份 ACL: {0}" -f $res.path)
         $rec = Backup-Root $res.path $backupDir $index $res
-        [void]$backupRecords.Add($rec)
         [void]$changes.backups.Add([ordered]@{
             root = $rec.root
             aclFile = $rec.aclFile
             sddlFile = $rec.sddlFile
             errors = @($rec.errors)
         })
+        $hasBackup = [bool](($rec.aclFile -and (Test-Path -LiteralPath $rec.aclFile)) -or $rec.sddl)
+        if (-not $hasBackup) {
+            $bMsg = if ($rec.errors.Count -gt 0) { ($rec.errors -join '; ') } else { '无法生成 ACL 或 SDDL 备份' }
+            [void]$changes.failed.Add([ordered]@{ path = $res.path; stage = 'backup'; message = $bMsg })
+            continue
+        }
+        [void]$backupRecords.Add($rec)
     }
 
     foreach ($rec in $backupRecords) {
         $root = $rec.root
+        $rootModified = 0
+        $rootFailed = 0
         Write-Stage ("清除授权项: {0}" -f $root)
         foreach ($hit in $rec.hits) {
             if (-not ($hit.sandboxSid -or $hit.everyoneDeny)) { continue }
@@ -743,7 +782,9 @@ function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
             $rc = [AclEngine]::RemoveAces((ConvertTo-LongPath $hit.path), [bool]$hit.everyoneDeny, [ref]$removed, [ref]$err)
             if ($rc -eq 0) {
                 $changes.removedAces += $removed
+                $rootModified += $removed
             } else {
+                $rootFailed++
                 [void]$changes.failed.Add([ordered]@{ path = $hit.path; stage = 'removeAce'; message = $err })
             }
         }
@@ -752,8 +793,28 @@ function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
         if ($rootHit.Count -gt 0) {
             Write-Stage ("恢复根目录完整性为 Medium（可继承）: {0}" -f $root)
             $r = Set-Label $root '(OI)(CI)M'
-            if ($r.ok) { $changes.labelsFixed++ }
-            else { [void]$changes.failed.Add([ordered]@{ path = $root; stage = 'label'; message = $r.message }) }
+            if ($r.ok) { $changes.labelsFixed++; $rootModified++ }
+            else { $rootFailed++; [void]$changes.failed.Add([ordered]@{ path = $root; stage = 'label'; message = $r.message }) }
+        }
+
+        try {
+            foreach ($file in [System.IO.Directory]::EnumerateFiles((ConvertTo-LongPath $root))) {
+                if (Test-Reparse $file) { continue }
+                $fInfo = Get-Inspect $file
+                if ($fInfo.Error) {
+                    $rootFailed++
+                    [void]$changes.failed.Add([ordered]@{ path = $fInfo.Path; stage = 'label'; message = $fInfo.Error })
+                    continue
+                }
+                if ($fInfo.Low) {
+                    $fr = Set-Label $fInfo.Path 'M'
+                    if ($fr.ok) { $changes.labelsFixed++; $rootModified++ }
+                    else { $rootFailed++; [void]$changes.failed.Add([ordered]@{ path = $fInfo.Path; stage = 'label'; message = $fr.message }) }
+                }
+            }
+        } catch {
+            $rootFailed++
+            [void]$changes.failed.Add([ordered]@{ path = $root; stage = 'label'; message = $_.Exception.Message })
         }
 
         Write-Stage ("复扫根目录，处理显式 Low 标签: {0}" -f $root)
@@ -763,11 +824,16 @@ function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
             if ($hit.path -eq $root) { continue }
             if (-not (Get-Inspect $hit.path).Low) { continue }
             $r = Set-Label $hit.path '(OI)(CI)M'
-            if ($r.ok) { $changes.labelsFixed++ }
-            else { [void]$changes.failed.Add([ordered]@{ path = $hit.path; stage = 'label'; message = $r.message }) }
+            if ($r.ok) { $changes.labelsFixed++; $rootModified++ }
+            else { $rootFailed++; [void]$changes.failed.Add([ordered]@{ path = $hit.path; stage = 'label'; message = $r.message }) }
         }
+        $rec | Add-Member -NotePropertyName modifiedCount -NotePropertyValue $rootModified -Force
+        $rec | Add-Member -NotePropertyName failedCount -NotePropertyValue $rootFailed -Force
     }
 
+    $scriptPath = $PSCommandPath
+    if (-not $scriptPath) { $scriptPath = $MyInvocation.MyCommand.Path }
+    $changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $scriptPath + '" -Action rollback -BackupDir "' + $backupDir + '"'
     $manifest = [ordered]@{
         createdAt = (Get-Date).ToString('o')
         backupDir = $backupDir
@@ -775,13 +841,6 @@ function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
         changes = $changes
     }
     $manifestPath = Join-Path $backupDir 'manifest.json'
-    [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
-
-    $scriptPath = $PSCommandPath
-    if (-not $scriptPath) { $scriptPath = $MyInvocation.MyCommand.Path }
-    $rollback = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $scriptPath + '" -Action rollback -BackupDir "' + $backupDir + '"'
-    $changes.rollbackCommand = $rollback
-    $manifest.changes = $changes
     [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
 
     return [pscustomobject]@{
@@ -817,13 +876,26 @@ function Get-RecordDir([string]$Root, [string]$Base) {
     return (Join-Path (Get-RollbackRoot $Base) (Get-RootKey $Root))
 }
 
-function Save-RollbackRecords($FixResult, [string]$Base) {
+function Save-RollbackRecords($FixResult, [string]$Base, $VerifyResults) {
     $rollbackRoot = Get-RollbackRoot $Base
     $records = New-Object System.Collections.ArrayList
+    $verifyByKey = @{}
+    foreach ($vr in @($VerifyResults)) {
+        if ($vr -and $vr.path) { $verifyByKey[(Get-RootKey $vr.path)] = $vr }
+    }
+    $keepTemp = (@($FixResult.changes.failed).Count -gt 0)
     foreach ($rec in @($FixResult.roots)) {
         if (-not $rec -or -not $rec.root) { continue }
+        $vr = $verifyByKey[(Get-RootKey $rec.root)]
+        $verifiedClean = ($null -ne $vr) -and ($vr.low -eq 0) -and ($vr.sid -eq 0) -and (@($vr.errors).Count -eq 0) -and ($rec.initErrorCount -eq 0)
+        if (($rec.modifiedCount -le 0) -or ($rec.failedCount -gt 0) -or (-not $verifiedClean)) {
+            $keepTemp = $true
+            continue
+        }
         $final = Get-RecordDir $rec.root $Base
         $temp = Join-Path $rollbackRoot ('.tmp-' + [guid]::NewGuid().ToString('N'))
+        $stagedOld = $null
+        $movedNew = $false
         New-Item -ItemType Directory -Path $temp -Force | Out-Null
         try {
             $aclName = $null
@@ -840,9 +912,6 @@ function Save-RollbackRecords($FixResult, [string]$Base) {
                 $sddlName = 'root.sddl'
             }
 
-            if (Test-Path -LiteralPath $final) { Remove-Item -LiteralPath $final -Recurse -Force }
-            Move-Item -LiteralPath $temp -Destination $final
-
             $one = [ordered]@{
                 root = $rec.root
                 aclFile = $(if ($aclName) { Join-Path $final $aclName } else { $null })
@@ -858,10 +927,21 @@ function Save-RollbackRecords($FixResult, [string]$Base) {
                 changes = $FixResult.changes
             }
             [System.IO.File]::WriteAllText(
-                (Join-Path $final 'manifest.json'),
+                (Join-Path $temp 'manifest.json'),
                 ($manifest | ConvertTo-Json -Depth 12),
                 (New-Object System.Text.UTF8Encoding($false))
             )
+
+            if (Test-Path -LiteralPath $final) {
+                $stagedOld = Join-Path $rollbackRoot ('.old-' + [guid]::NewGuid().ToString('N'))
+                [System.IO.Directory]::Move($final, $stagedOld)
+            }
+            [System.IO.Directory]::Move($temp, $final)
+            $movedNew = $true
+            if ($stagedOld -and (Test-Path -LiteralPath $stagedOld)) {
+                Remove-Item -LiteralPath $stagedOld -Recurse -Force -ErrorAction SilentlyContinue
+            }
+
             [void]$records.Add([pscustomobject]@{
                 root = $rec.root
                 dir = $final
@@ -869,13 +949,18 @@ function Save-RollbackRecords($FixResult, [string]$Base) {
                 label = $rec.label
             })
         } catch {
-            if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+            $keepTemp = $true
+            if ((-not $movedNew) -and $stagedOld -and (Test-Path -LiteralPath $stagedOld) -and (-not (Test-Path -LiteralPath $final))) {
+                try { [System.IO.Directory]::Move($stagedOld, $final) } catch { }
+            }
+            if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+            [void]$FixResult.changes.failed.Add([ordered]@{ path = $rec.root; stage = 'saveRecord'; message = $_.Exception.Message })
             Write-Stage ("保存回滚记录失败: {0} - {1}" -f $rec.root, $_.Exception.Message)
         }
     }
 
     $old = $FixResult.backupDir
-    if ($old -and (Test-Path -LiteralPath $old)) {
+    if ((-not $keepTemp) -and $old -and (Test-Path -LiteralPath $old)) {
         $oldFull = [System.IO.Path]::GetFullPath($old).TrimEnd('\')
         $rbFull = [System.IO.Path]::GetFullPath($rollbackRoot).TrimEnd('\')
         $isSameOrAncestor = $rbFull.Equals($oldFull, [System.StringComparison]::OrdinalIgnoreCase) -or
@@ -884,14 +969,14 @@ function Save-RollbackRecords($FixResult, [string]$Base) {
             try { Remove-Item -LiteralPath $old -Recurse -Force } catch { }
         }
     }
-    return @($records)
+    return [pscustomobject]@{ records = @($records); keptTemp = $keepTemp }
 }
 
 function Get-Records([string]$Base) {
     $rollbackRoot = Get-RollbackRoot $Base
     $items = New-Object System.Collections.ArrayList
     foreach ($dir in @(Get-ChildItem -LiteralPath $rollbackRoot -Directory -Force -ErrorAction SilentlyContinue)) {
-        if ($dir.Name -like '.tmp-*') { continue }
+        if ($dir.Name -like '.tmp-*' -or $dir.Name -like '.old-*') { continue }
         $manifestPath = Join-Path $dir.FullName 'manifest.json'
         if (-not (Test-Path -LiteralPath $manifestPath)) { continue }
         try {
@@ -940,17 +1025,24 @@ function Invoke-Rollback([string]$dir) {
         if ($rec.aclFile -and -not [System.IO.Path]::IsPathRooted([string]$rec.aclFile)) {
             $rec.aclFile = Join-Path $dir $rec.aclFile
         }
+        $daclRestored = $false
         if ($rec.sddl) {
             $err = $null
             $rc = [AclEngine]::RestoreSddl((ConvertTo-LongPath $rec.root), $rec.sddl, [ref]$err)
-            if ($rc -eq 0) { $restored++ }
+            if ($rc -eq 0) { $restored++; $daclRestored = $true }
             else { [void]$failed.Add(@{ path = $rec.root; message = "SDDL: $err" }) }
         } elseif ($rec.aclFile -and (Test-Path -LiteralPath $rec.aclFile)) {
-            $res = Invoke-Icacls @($rec.root, '/restore', $rec.aclFile, '/C', '/Q')
-            if ($res.exitCode -eq 0) { $restored++ }
+            $nativeRoot = Normalize-IcaclsPath $rec.root
+            $restoreTarget = Split-Path -Parent $nativeRoot
+            if (-not $restoreTarget) { $restoreTarget = $nativeRoot }
+            $restoreTarget = Normalize-IcaclsPath $restoreTarget
+            $res = Invoke-Icacls @($restoreTarget, '/restore', $rec.aclFile, '/C', '/Q')
+            if ($res.exitCode -eq 0) { $restored++; $daclRestored = $true }
             else { [void]$failed.Add(@{ path = $rec.root; message = $(if ($res.output) { $res.output } else { 'icacls restore failed' }) }) }
+        } else {
+            [void]$failed.Add(@{ path = $rec.root; message = '回滚记录缺少可用的 SDDL 或 ACL 备份文件' })
         }
-        if ($rec.label -eq 'L') {
+        if ($daclRestored -and $rec.label -eq 'L') {
             $lbl = Set-Label $rec.root '(OI)(CI)L'
             if (-not $lbl.ok) {
                 [void]$failed.Add(@{ path = $rec.root; message = ('label: ' + $lbl.message) })
@@ -958,6 +1050,15 @@ function Invoke-Rollback([string]$dir) {
         }
     }
     return [pscustomobject]@{ restored = $restored; failed = @($failed) }
+}
+
+function Get-ScanTotals($Results) {
+    $dirs = 0; $low = 0; $sid = 0; $inh = 0; $errs = 0; $skipped = 0
+    foreach ($r in @($Results)) {
+        $dirs += $r.dirs; $low += $r.low; $sid += $r.sid
+        $inh += $r.inheritedSid; $errs += @($r.errors).Count; $skipped += $r.skipped
+    }
+    return [ordered]@{ dirs = $dirs; low = $low; sid = $sid; inheritedSid = $inh; errors = $errs; skipped = $skipped }
 }
 
 function Show-TextReport($scanResults, $fixResult, $verifyResults, [string]$mode) {
@@ -1015,19 +1116,21 @@ function Show-TextReport($scanResults, $fixResult, $verifyResults, [string]$mode
         Write-Host '【三、校验结果】'
         Write-Host ('{0,-6} {1,-12} {2,-10} {3,-10}' -f '序号', '根目录', 'Low', 'S-1-4')
         $i = 0
-        $vLow = 0
-        $vSid = 0
         foreach ($res in $verifyResults) {
             $i++
-            $vLow += $res.low
-            $vSid += $res.sid
             Write-Host ('{0,-6} {1,-12} {2,-10} {3,-10}' -f $i, (Split-Path $res.path -Leaf), $res.low, $res.sid)
             Write-Host ('       {0}' -f $res.path)
         }
+        $vt = Get-ScanTotals $verifyResults
+        $st = Get-ScanTotals $scanResults
+        $failCount = if ($fixResult) { @($fixResult.changes.failed).Count } else { 0 }
+        $passed = ($vt.low -eq 0 -and $vt.sid -eq 0 -and $vt.errors -eq 0 -and $st.errors -eq 0 -and $failCount -eq 0)
         Write-Host ''
-        Write-Host ("合计: Low={0}  S-1-4={1}  ->  {2}" -f $vLow, $vSid, $(if ($vLow -eq 0 -and $vSid -eq 0) { '通过' } else { '未通过' }))
+        Write-Host ("合计: Low={0}  S-1-4={1}  无法读取={2}  ->  {3}" -f $vt.low, $vt.sid, $vt.errors, $(if ($passed) { '通过' } else { '未通过' }))
     } else {
-        Write-Host ("合计: Low={0}  S-1-4={1}" -f $totalLow, $totalSid)
+        $st = Get-ScanTotals $scanResults
+        $suffix = if ($st.errors -gt 0) { '  ->  扫描不完整' } else { '' }
+        Write-Host ("合计: Low={0}  S-1-4={1}  无法读取={2}{3}" -f $st.low, $st.sid, $st.errors, $suffix)
     }
     Write-Host ''
 }
@@ -1045,7 +1148,7 @@ if ($Path -and $Action -notin @('records', 'rollback', 'delete-record')) {
 } elseif ($Path) {
     $targetRoots = @($Path)
 } elseif ($Roots) {
-    $targetRoots = @($Roots -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $targetRoots = @($Roots -split '\|' | ForEach-Object { Normalize-IcaclsPath $_.Trim() } | Where-Object { $_ })
 } else {
     $targetRoots = @(Get-DefaultRoots)
 }
@@ -1082,17 +1185,16 @@ switch ($Action) {
     'scan' {
         Write-Stage ('开始扫描，共 {0} 个根目录' -f $targetRoots.Count)
         $scanResults = @(Invoke-Scan $targetRoots $deepScan)
-        $low = 0; $sid = 0; $dirs = 0; $errs = 0; $skipped = 0
-        foreach ($r in $scanResults) { $low += $r.low; $sid += $r.sid; $dirs += $r.dirs; $errs += $r.errors.Count; $skipped += $r.skipped }
+        $t = Get-ScanTotals $scanResults
         $obj = [ordered]@{
-            ok = $true
+            ok = ($t.errors -eq 0)
             action = 'scan'
             mode = $(if ($Apply) { 'apply' } else { 'dry-run' })
             path = $Path
             roots = @($scanResults | ForEach-Object {
-                [ordered]@{ path = $_.path; dirs = $_.dirs; low = $_.low; sid = $_.sid; skipped = $_.skipped; elapsedMs = $_.elapsedMs; hits = @($_.hits); errors = @($_.errors) }
+                [ordered]@{ path = $_.path; dirs = $_.dirs; low = $_.low; sid = $_.sid; inheritedSid = $_.inheritedSid; skipped = $_.skipped; elapsedMs = $_.elapsedMs; hits = @($_.hits); errors = @($_.errors) }
             })
-            totals = [ordered]@{ dirs = $dirs; low = $low; sid = $sid; errors = $errs; skipped = $skipped }
+            totals = $t
             elapsedMs = (Now-Ms)
         }
         if (-not $Json) { Show-TextReport $scanResults $null $null '扫描（只读）' }
@@ -1101,37 +1203,39 @@ switch ($Action) {
         if (-not $Apply) { throw 'fix 需要 -Apply（默认只读）' }
         Write-Stage ('开始扫描，共 {0} 个根目录' -f $targetRoots.Count)
         $scanResults = @(Invoke-Scan $targetRoots $deepScan)
+        $st = Get-ScanTotals $scanResults
         $hitCount = 0
         foreach ($r in $scanResults) { $hitCount += @($r.hits).Count }
         if ($hitCount -eq 0) {
             if (-not $Json) { Show-TextReport $scanResults $null $null '修复（无需修改）' }
-            $obj = [ordered]@{ ok = $true; action = 'fix'; mode = 'apply'; roots = @($scanResults); totals = [ordered]@{ dirs = 0; low = 0; sid = 0 }; message = '未发现需要修复的目录'; elapsedMs = (Now-Ms) }
+            $obj = [ordered]@{ ok = ($st.errors -eq 0); action = 'fix'; mode = 'apply'; roots = @($scanResults); totals = $st; message = $(if ($st.errors -gt 0) { '扫描未完整完成，存在无法读取的目录' } else { '未发现需要修复的目录' }); elapsedMs = (Now-Ms) }
         } else {
             $fixResult = Invoke-Fix $targetRoots $scanResults $BackupDir
-            $recordList = @(Save-RollbackRecords $fixResult $BackupDir)
-            $fixResult | Add-Member -NotePropertyName records -NotePropertyValue $recordList -Force
-            $fixResult.backupDir = Get-RollbackRoot $BackupDir
-            if (@($fixResult.records).Count -gt 0) {
-                $first = @($fixResult.records)[0]
-                if ($BackupDir) {
-                    $fixResult.changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action rollback -BackupDir "' + $first.dir + '"'
-                } else {
-                    $fixResult.changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action rollback -Path "' + $first.root + '"'
-                }
-            }
             Write-Stage '修复完成，开始校验'
             $verifyResults = @(Invoke-Scan $targetRoots $true)
-            $vLow = 0; $vSid = 0
-            foreach ($r in $verifyResults) { $vLow += $r.low; $vSid += $r.sid }
+            $vt = Get-ScanTotals $verifyResults
+            $saved = Save-RollbackRecords $fixResult $BackupDir $verifyResults
+            $fixResult | Add-Member -NotePropertyName records -NotePropertyValue @($saved.records) -Force
+            if (-not $saved.keptTemp) {
+                $fixResult.backupDir = Get-RollbackRoot $BackupDir
+                if (@($fixResult.records).Count -gt 0) {
+                    $first = @($fixResult.records)[0]
+                    if ($BackupDir) {
+                        $fixResult.changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action rollback -BackupDir "' + $first.dir + '"'
+                    } else {
+                        $fixResult.changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action rollback -Path "' + $first.root + '"'
+                    }
+                }
+            }
             if (-not $Json) { Show-TextReport $scanResults $fixResult $verifyResults '修复（已应用）' }
             $obj = [ordered]@{
-                ok = ($vLow -eq 0 -and $vSid -eq 0)
+                ok = ($vt.low -eq 0 -and $vt.sid -eq 0 -and $vt.errors -eq 0 -and $st.errors -eq 0 -and @($fixResult.changes.failed).Count -eq 0)
                 action = 'fix'
                 mode = 'apply'
                 path = $Path
                 roots = @($scanResults)
                 backup = $fixResult
-                verify = [ordered]@{ low = $vLow; sid = $vSid; roots = @($verifyResults) }
+                verify = [ordered]@{ low = $vt.low; sid = $vt.sid; inheritedSid = $vt.inheritedSid; errors = $vt.errors; roots = @($verifyResults) }
                 elapsedMs = (Now-Ms)
             }
         }
@@ -1139,10 +1243,9 @@ switch ($Action) {
     'verify' {
         Write-Stage ('开始校验，共 {0} 个根目录' -f $targetRoots.Count)
         $verifyResults = @(Invoke-Scan $targetRoots $true)
-        $low = 0; $sid = 0
-        foreach ($r in $verifyResults) { $low += $r.low; $sid += $r.sid }
+        $vt = Get-ScanTotals $verifyResults
         if (-not $Json) { Show-TextReport $verifyResults $null $verifyResults '校验' }
-        $obj = [ordered]@{ ok = ($low -eq 0 -and $sid -eq 0); action = 'verify'; roots = @($verifyResults); totals = [ordered]@{ low = $low; sid = $sid }; elapsedMs = (Now-Ms) }
+        $obj = [ordered]@{ ok = ($vt.low -eq 0 -and $vt.sid -eq 0 -and $vt.errors -eq 0); action = 'verify'; roots = @($verifyResults); totals = [ordered]@{ low = $vt.low; sid = $vt.sid; inheritedSid = $vt.inheritedSid; errors = $vt.errors }; elapsedMs = (Now-Ms) }
     }
 }
 
