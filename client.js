@@ -395,6 +395,8 @@ window.__ModuleLoader__.load({
       const failedItems = (changes && Array.isArray(changes.failed) && changes.failed) || [];
       const hasDeniedFailure = failedItems.some((f) => /denied|拒绝访问|=5\b/i.test(String((f && f.message) || '')));
       const verify = fix && fix.verify;
+      const verifyErrs = verify ? Math.max(Number(verify.errors || 0), rootErrors.length) : 0;
+      const verifyPassed = Boolean(verify && verify.low === 0 && verify.sid === 0 && failedItems.length === 0 && verifyErrs === 0 && fix.ok !== false);
       const hasFixDetail = Boolean(changes || verify);
       return h(
         'div',
@@ -550,8 +552,8 @@ window.__ModuleLoader__.load({
               verify
                 ? h(
                     'div',
-                    { style: { color: verify.low === 0 && verify.sid === 0 && failedItems.length === 0 && !(verify.errors > 0) && rootErrors.length === 0 && fix.ok !== false ? COLORS.success : COLORS.danger } },
-                    '复扫校验：Low=' + verify.low + '，S-1-4=' + verify.sid + (Math.max(Number(verify.errors || 0), rootErrors.length) > 0 ? '，无法读取=' + Math.max(Number(verify.errors || 0), rootErrors.length) : '') + (verify.low === 0 && verify.sid === 0 && failedItems.length === 0 && !(verify.errors > 0) && rootErrors.length === 0 && fix.ok !== false ? '，通过' : '，未通过'),
+                    { style: { color: verifyPassed ? COLORS.success : COLORS.danger } },
+                    '复扫校验：Low=' + verify.low + '，S-1-4=' + verify.sid + (verifyErrs > 0 ? '，无法读取=' + verifyErrs : '') + (verifyPassed ? '，通过' : '，未通过'),
                   )
                 : null,
               record
@@ -776,6 +778,15 @@ window.__ModuleLoader__.load({
                 })
               : outRoots;
             merge(mergedRoots, action, action === 'fix' ? value : undefined);
+            setErrorsByPath((previous) => {
+              const next = Object.assign({}, previous);
+              let changed = false;
+              for (const r of mergedRoots) {
+                const k = r && r.path ? normPath(r.path) : '';
+                if (k && k in next) { delete next[k]; changed = true; }
+              }
+              return changed ? next : previous;
+            });
             if (action === 'fix') await loadRecords();
             const errCount = Math.max(Number((value.totals && value.totals.errors) || 0), Number((value.verify && value.verify.errors) || 0), mergedRoots.reduce((n, r) => n + ((r && Array.isArray(r.errors) && r.errors.length) || 0), 0));
             if (value.ok === false || errCount > 0) {
@@ -816,7 +827,11 @@ window.__ModuleLoader__.load({
               body: JSON.stringify({ action: 'rollback', path: rootPath }),
             });
             const payload = await response.json();
-            if (!response.ok || !payload.ok) throw new Error(payload.error || payload.stderr || '回滚失败');
+            if (!response.ok || !payload.ok) {
+              const failedList = payload && payload.result && Array.isArray(payload.result.failed) ? payload.result.failed : [];
+              const failText = failedList.map((f) => [f && f.path, f && f.message].filter(Boolean).join(': ')).filter(Boolean).join('\n');
+              throw new Error(failText || payload.error || payload.stderr || '回滚失败');
+            }
             await loadRecords();
             const key = normPath(rootPath);
             setResults((previous) => {

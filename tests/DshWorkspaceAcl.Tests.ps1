@@ -354,6 +354,53 @@ try {
             $lockStream.Dispose()
         }
     }
+
+    Run-TestCase 'rollback_counts_zero_restored_when_label_restore_fails' {
+        $ws = Join-Path $sandbox 'ws-rb-label-fail'
+        $backup = Join-Path $sandbox 'backup-rb-lf'
+        New-Item -ItemType Directory -Path $ws -Force | Out-Null
+        $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        Add-SandboxAce $ws $false
+        & icacls.exe $ws /setintegritylevel '(OI)(CI)L' /Q | Out-Null
+        $fix = Invoke-Engine @('-Action', 'fix', '-Path', $ws, '-Apply', '-BackupDir', $backup, '-Json')
+        Assert-True ($fix.exitCode -eq 0 -and $fix.json.ok) 'initial fix failed'
+        $recDir = @($fix.json.backup.records)[0].dir
+        & icacls.exe $ws /inheritance:r /grant '*S-1-5-18:(F)' /Q | Out-Null
+        $wAcl = Get-Acl -LiteralPath $ws
+        $wAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($userSid, ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions), 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+        Set-Acl -LiteralPath $ws -AclObject $wAcl
+        & icacls.exe $ws /setowner '*S-1-5-18' /Q | Out-Null
+        $manifestPath = Join-Path $recDir 'manifest.json'
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $manifest.roots[0].sddl = (Get-Acl -LiteralPath $ws).Sddl
+        [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 12), (New-Object System.Text.UTF8Encoding($false)))
+        try {
+            $rb = Invoke-Engine @('-Action', 'rollback', '-BackupDir', $recDir, '-Json') -DropPrivileges
+            Assert-True ($rb.exitCode -eq 0 -and $null -ne $rb.json) ("engine error: " + $rb.stderr)
+            Assert-True ((-not $rb.json.ok) -and $rb.json.restored -eq 0 -and @($rb.json.failed).Count -eq 1 -and $rb.json.failed[0].message -match '^label:') ("unexpected rollback result: " + $rb.stdout)
+        } finally {
+            & takeown.exe /F $ws /A | Out-Null
+            & icacls.exe $ws /reset /Q | Out-Null
+        }
+    }
+
+    Run-TestCase 'records_does_not_invoke_default_root_enumeration' {
+        $emptyBase = Join-Path $sandbox 'empty-records-base'
+        New-Item -ItemType Directory -Path $emptyBase -Force | Out-Null
+        $bp = Set-PSBreakpoint -Script $ScriptPath -Command 'Get-DefaultRoots' -Action { throw 'Get-DefaultRoots should not be called' }
+        $origOut = [Console]::Out
+        $sw = New-Object System.IO.StringWriter
+        try {
+            [Console]::SetOut($sw)
+            & $ScriptPath -Action records -BackupDir $emptyBase -Json 2>$null
+            $parsed = $sw.ToString().Trim() | ConvertFrom-Json
+            Assert-True ($parsed.ok -and @($parsed.records).Count -eq 0) 'records call failed'
+        } finally {
+            [Console]::SetOut($origOut)
+            $sw.Dispose()
+            Remove-PSBreakpoint -Breakpoint $bp -ErrorAction SilentlyContinue
+        }
+    }
 } finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## 1.3.1 — 2026-12-21
+
+### Fixed
+
+- Count a workspace root as `restored` in `Invoke-Rollback` only after all required steps for that root (DACL restore and, when applicable, Low label restore) succeed, and surface `result.failed` path/reason details in `client.js` when rollback fails.
+- Skip `Get-DefaultRoots` fixed-drive enumeration for `records`, `rollback`, and `delete-record` actions (only enumerate default roots for `scan`/`fix`/`verify` when no `-Path`/`-Roots` is supplied).
+- Clear stale per-workspace errors in `client.js` when a subsequent scan-all response succeeds for those workspace paths.
+
+### Changed
+
+- Deduplicated verify status boolean and error count evaluation in `client.js` `Detail`.
+
 ## 1.3.0 — 2026-12-21
 
 ### Added

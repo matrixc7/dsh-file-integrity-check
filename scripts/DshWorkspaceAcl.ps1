@@ -1029,7 +1029,7 @@ function Invoke-Rollback([string]$dir) {
         if ($rec.sddl) {
             $err = $null
             $rc = [AclEngine]::RestoreSddl((ConvertTo-LongPath $rec.root), $rec.sddl, [ref]$err)
-            if ($rc -eq 0) { $restored++; $daclRestored = $true }
+            if ($rc -eq 0) { $daclRestored = $true }
             else { [void]$failed.Add(@{ path = $rec.root; message = "SDDL: $err" }) }
         } elseif ($rec.aclFile -and (Test-Path -LiteralPath $rec.aclFile)) {
             $nativeRoot = Normalize-IcaclsPath $rec.root
@@ -1037,16 +1037,21 @@ function Invoke-Rollback([string]$dir) {
             if (-not $restoreTarget) { $restoreTarget = $nativeRoot }
             $restoreTarget = Normalize-IcaclsPath $restoreTarget
             $res = Invoke-Icacls @($restoreTarget, '/restore', $rec.aclFile, '/C', '/Q')
-            if ($res.exitCode -eq 0) { $restored++; $daclRestored = $true }
+            if ($res.exitCode -eq 0) { $daclRestored = $true }
             else { [void]$failed.Add(@{ path = $rec.root; message = $(if ($res.output) { $res.output } else { 'icacls restore failed' }) }) }
         } else {
             [void]$failed.Add(@{ path = $rec.root; message = '回滚记录缺少可用的 SDDL 或 ACL 备份文件' })
         }
-        if ($daclRestored -and $rec.label -eq 'L') {
-            $lbl = Set-Label $rec.root '(OI)(CI)L'
-            if (-not $lbl.ok) {
-                [void]$failed.Add(@{ path = $rec.root; message = ('label: ' + $lbl.message) })
+        if ($daclRestored) {
+            $labelOk = $true
+            if ($rec.label -eq 'L') {
+                $lbl = Set-Label $rec.root '(OI)(CI)L'
+                if (-not $lbl.ok) {
+                    $labelOk = $false
+                    [void]$failed.Add(@{ path = $rec.root; message = ('label: ' + $lbl.message) })
+                }
             }
+            if ($labelOk) { $restored++ }
         }
     }
     return [pscustomobject]@{ restored = $restored; failed = @($failed) }
@@ -1149,7 +1154,7 @@ if ($Path -and $Action -notin @('records', 'rollback', 'delete-record')) {
     $targetRoots = @($Path)
 } elseif ($Roots) {
     $targetRoots = @($Roots -split '\|' | ForEach-Object { Normalize-IcaclsPath $_.Trim() } | Where-Object { $_ })
-} else {
+} elseif ($Action -in @('scan', 'fix', 'verify')) {
     $targetRoots = @(Get-DefaultRoots)
 }
 
