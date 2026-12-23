@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-file-integrity-check',
+  id: 'dsh-file-integrity-check',
   factory(require) {
     const React = require('react');
     const h = React.createElement;

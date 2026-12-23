@@ -23,12 +23,14 @@ function Invoke-Engine([string[]]$ArgsList, [switch]$DropPrivileges) {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $stdoutFile = [System.IO.Path]::GetTempFileName()
-        $stderrFile = [System.IO.Path]::GetTempFileName()
+        $tmpBase = if ($script:sandbox -and (Test-Path -LiteralPath $script:sandbox)) { $script:sandbox } else { [System.IO.Path]::GetTempPath() }
+        $runId = [guid]::NewGuid().ToString('N')
+        $stdoutFile = Join-Path $tmpBase ("out-$runId.txt")
+        $stderrFile = Join-Path $tmpBase ("err-$runId.txt")
         $wrapperFile = $null
         try {
             if ($DropPrivileges) {
-                $wrapperFile = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetTempFileName(), '.ps1')
+                $wrapperFile = Join-Path $tmpBase ("wrap-$runId.ps1")
                 $wrapCode = @'
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class PrivDrop { [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess(); [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t); [DllImport("advapi32.dll", SetLastError=true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool dis, IntPtr n, uint l, IntPtr p, IntPtr r); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static void Drop() { IntPtr tok; if (OpenProcessToken(GetCurrentProcess(), 0x20, out tok)) { try { AdjustTokenPrivileges(tok, true, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero); } finally { CloseHandle(tok); } } } }'
 [PrivDrop]::Drop()

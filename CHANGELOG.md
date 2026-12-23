@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## 1.4.0 — 2026-12-23
+
+### Breaking Changes
+
+- Renamed the package from `@local/dsh-file-integrity-check` to `dsh-file-integrity-check` across `package.json`, `cordis.patch.yml`, and `client.js` (matching `index.js`). Existing installations under `@local/dsh-file-integrity-check` cannot be updated in place because DSH validates package identity and both versions share loader entry ID `dsh-file-integrity-check`; uninstall `@local/dsh-file-integrity-check`, install `dsh-file-integrity-check`, and restart DSH. Rollback records, UI selection state, and the HTTP route keep their previous fixed values and are preserved.
+
+### Fixed
+
+- Generated `Invoke-Engine` temporary output/error/wrapper paths directly inside the test sandbox using GUIDs in `tests/DshWorkspaceAcl.Tests.ps1`, eliminating leftover zero-byte `.tmp` files in `%TEMP%` from `-DropPrivileges` runs.
+- Corrected `README.md` descriptions of `-Action fix` to reflect that omitting `-Apply` exits with an error rather than running a dry-run scan (use `-Action scan` for read-only previews).
+
 ## 1.3.1 — 2026-12-21
 
 ### Fixed

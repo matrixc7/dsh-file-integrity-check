@@ -26,7 +26,7 @@ standalone PowerShell engine that can be used without DSH.
 ### Features
 
 - **Scan** any DSH workspace, or all workspaces at once.
-- **Fix** with an explicit confirmation; a read-only dry run is the default.
+- **Fix** with an explicit confirmation in the UI; in the standalone CLI, `-Action fix` refuses to run unless `-Apply` is passed (use `-Action scan` for a read-only preview).
 - **Verify** after fixing and show `Low` / `S-1-4` counts.
 - **One rollback record per workspace.** The newest successful fix replaces the
   previous record. A record can be kept indefinitely or permanently deleted;
@@ -55,6 +55,29 @@ plugin_manager action=install_bundle target="<path-to>\dsh-file-integrity-check"
 After installation, refresh the DSH web GUI. The sidebar shows a shield icon
 named **文件完整性检查**. If the Host half changed, fully quit and reopen DSH,
 not just the page.
+
+#### Upgrading from v1.3.x or earlier (Breaking Change)
+
+Starting with `v1.4.0`, the package name changed from
+`@local/dsh-file-integrity-check` to `dsh-file-integrity-check`. Because DSH
+requires the installed package directory name to match `package.json`'s `name`
+and both versions share loader entry ID `dsh-file-integrity-check`, in-place
+updates from the legacy package name are rejected and rolled back by
+dsh-market, and the old and new packages cannot coexist.
+
+To upgrade from `v1.3.x` or earlier:
+
+1. Uninstall the legacy package `@local/dsh-file-integrity-check` in dsh-market,
+   or run `dsh plugin --profile desktop remove @local/dsh-file-integrity-check`.
+2. Install `dsh-file-integrity-check` again (from dsh-market, GitHub source, or
+   local `install_bundle`).
+3. Fully quit and reopen DSH.
+
+Existing rollback records (`%LOCALAPPDATA%\dsh-lowlabel-fix\rollback\`), UI
+selection state (`dsh.file-integrity-check.selected`), and the HTTP route
+(`/api/dsh-file-integrity-check/v2`) keep their previous fixed values and do not
+change with this package rename, so existing data is preserved across
+reinstallation.
 
 ### Use
 
@@ -110,7 +133,7 @@ A workspace with **no findings** produces no backup and no record at all.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\DshWorkspaceAcl.ps1 `
   -Action scan -Path "D:\project" -Deep
 
-# Fix (dry run unless -Apply is present)
+# Fix (requires -Apply; without -Apply the script exits with an error — use -Action scan for a read-only preview)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\DshWorkspaceAcl.ps1 `
   -Action fix -Path "D:\project" -Apply
 
@@ -198,7 +221,7 @@ DSH 在 Windows 上运行受限工作区时，会把目录的完整性级别降�
 ### 功能
 
 - **扫描**单个 DSH 工作区，或一键扫描全部工作区。
-- **修复**前必须确认；未加 `-Apply` 时只读，不修改任何 ACL。
+- **修复**前必须确认；在独立命令行中，`-Action fix` 未传入 `-Apply` 时会直接报错拒绝执行，不修改任何 ACL（只读预览请使用 `-Action scan`）。
 - **校验**修复结果，显示剩余的 `Low` 与 `S-1-4` 数量。
 - **每个工作区只保留一条回滚记录**；下一次成功修复会替换旧记录。记录可以一直保留，也可以永久删除，删除后不留下任何文件或空文件夹。
 - **工作区映射**直接读取 DSH 的实时工作区列表；在 DSH 里删除工作区后，插件页面对应卡片会自动消失。
@@ -221,6 +244,25 @@ plugin_manager action=install_bundle target="<仓库路径>\dsh-file-integrity-c
 
 安装后刷新 DSH Web GUI，侧边栏会出现盾牌图标 **文件完整性检查**。如果
 Host 半有更新，需要完全退出并重新打开 DSH，只刷新页面只会更新 Client 半。
+
+#### 从 v1.3.x 及更早版本升级（包名变更迁移）
+
+自 `v1.4.0` 起，包名由旧名 `@local/dsh-file-integrity-check` 改为
+`dsh-file-integrity-check`。由于 DSH 要求安装目录键名与 `package.json` 的
+`name` 一致，且新旧版本共用同一个 loader 行 ID `dsh-file-integrity-check`，
+已安装旧版的用户无法原地直接更新（dsh-market 会自动拦截并回滚到旧版），也
+不支持新旧两包共存。
+
+旧版迁移步骤如下：
+
+- 先卸载旧包 `@local/dsh-file-integrity-check`（在插件市场中卸载，或在终端执行 `dsh plugin --profile desktop remove @local/dsh-file-integrity-check`）。
+- 重新安装 `dsh-file-integrity-check`（从插件市场、GitHub 源或本地 `install_bundle` 安装）。
+- 完全退出并重新打开 DSH。
+
+既有回滚记录（`%LOCALAPPDATA%\dsh-lowlabel-fix\rollback\`）、界面选中状态键
+（`dsh.file-integrity-check.selected`）与 HTTP 路由
+（`/api/dsh-file-integrity-check/v2`）均沿用旧版固定值，不随本次包名变更而
+改变，卸载重装不会影响已有数据。
 
 ### 使用
 
@@ -252,7 +294,7 @@ Host 半有更新，需要完全退出并重新打开 DSH，只刷新页面只�
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\DshWorkspaceAcl.ps1 `
   -Action scan -Path "D:\project" -Deep
 
-# 修复；默认 dry-run，必须 -Apply 才修改
+# 修复；必须传入 -Apply 才会执行（未加 -Apply 时直接报错拒绝，只读预览请使用 -Action scan）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\DshWorkspaceAcl.ps1 `
   -Action fix -Path "D:\project" -Apply
 
