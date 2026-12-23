@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here.
 
+## 1.4.1 — 2026-12-23
+
+### Changed
+
+- Split and rewrote documentation into Chinese-default `README.md` and English `README.en.md` with symmetric sections, cross-language links, full `v1.3.0`–`v1.4.0` feature alignment, complete 7-parameter CLI documentation, single-backup tolerance details, and upstream attribution; included `README.en.md` in `package.json` `files`.
+- Updated `package.json` `homepage`, `repository.url`, and `bugs.url` to `matrixc7/dsh-file-integrity-check` while preserving `author` (`Dofang-C`) and `LICENSE`.
+
+### Fixed
+
+- Updated `icon.svg` from `stroke="currentColor"` to an explicit bright blue shield (`#3b82f6` stroke with `0.18` fill opacity) so the plugin icon remains clearly visible on dark DSH themes when loaded via standalone `<img>` tags, while keeping the inline sidebar `PanelIcon` theme-adaptive.
+
+### Removed
+
+- Removed obsolete upstream catalog submission files under `marketplace/` (`Dofang-C__dsh-file-integrity-check.yml` and `SUBMIT.md`).
+
 ## 1.4.0 — 2026-12-23
 
 ### Breaking Changes

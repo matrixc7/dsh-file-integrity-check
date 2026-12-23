@@ -1,17 +1,17 @@
 {
   "name": "dsh-file-integrity-check",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Scan and fix Low integrity labels, non-inherited S-1-4 sandbox ACEs, and related Everyone deny ACEs in DSH workspaces on Windows, with verification and one rollback record per workspace.",
   "type": "module",
   "license": "MIT",
   "author": "Dofang-C",
-  "homepage": "https://github.com/Dofang-C/dsh-file-integrity-check#readme",
+  "homepage": "https://github.com/matrixc7/dsh-file-integrity-check#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dofang-C/dsh-file-integrity-check.git"
+    "url": "git+https://github.com/matrixc7/dsh-file-integrity-check.git"
   },
   "bugs": {
-    "url": "https://github.com/Dofang-C/dsh-file-integrity-check/issues"
+    "url": "https://github.com/matrixc7/dsh-file-integrity-check/issues"
   },
   "keywords": [
     "dsh",
@@ -42,6 +42,7 @@
     "icon.svg",
     "scripts/*.ps1",
     "README.md",
+    "README.en.md",
     "LICENSE"
   ],
   "dsh": {
